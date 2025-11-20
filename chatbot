@@ -1,0 +1,176 @@
+import sys
+import re
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+import numpy as np
+
+# Optional: NLTK downloads for tokenization/stopwords (first run)
+import nltk
+
+for pkg in ['punkt', 'punkt_tab', 'stopwords']:
+    try:
+        nltk.data.find(f'tokenizers/{pkg}')
+    except LookupError:
+        nltk.download(pkg, quiet=True)
+
+from nltk.corpus import stopwords
+from nltk.tokenize import word_tokenize
+
+# --------------------------
+# Knowledge base (edit this)
+# --------------------------
+# Put Q/A pairs here. The bot will answer by matching user input to the best Q.
+kb = [
+    ("hi", "Hey! I'm your chatbot. How can I help you today?"),
+    ("hello", "Hello — what's up?"),
+    ("how are you", "I'm a bot, but I'm running great. How about you?"),
+    ("what is your name", "You can call me ChatBot. I'm built with TF-IDF retrieval."),
+    ("how can you help me", "I can answer simple questions based on my knowledge base. You can also expand it."),
+    ("how to learn data science", "Start with Python, statistics, and projects. Practice with real datasets and build a portfolio."),
+    ("what is tfidf", "TF-IDF stands for Term Frequency–Inverse Document Frequency — it's a way to score how important a word is in a document set."),
+    ("how to make a chatbot", "Common methods: rule-based, retrieval-based (like me), or generative (using models like GPT)."),
+    ("bye", "Goodbye! Have a great day."),
+    ("thanks", "You're welcome!"),
+
+]
+
+# Build corpus and responses
+questions = [q for q, a in kb]
+answers = [a for q, a in kb]
+
+# --------------------------
+# Preprocessing utilities
+# --------------------------
+stop_words = set(stopwords.words('english'))
+
+
+def preprocess(text):
+    text = text.lower()
+    # remove special chars
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    tokens = word_tokenize(text)
+    tokens = [t for t in tokens if t not in stop_words]
+    return " ".join(tokens)
+
+
+# Preprocessed question corpus
+preprocessed_questions = [preprocess(q) for q in questions]
+
+# Vectorizer and question matrix
+vectorizer = TfidfVectorizer()
+if len(preprocessed_questions) == 0:
+    question_matrix = np.zeros((0, 0))
+else:
+    question_matrix = vectorizer.fit_transform(preprocessed_questions)
+
+# --------------------------
+# Small talk / greeting handlers
+# --------------------------
+greeting_inputs = ("hi", "hello", "hey", "yo", "wassup")
+greeting_responses = ("Hi!", "Hello!", "Hey there!", "Yo!")
+
+
+def check_greeting(sentence):
+    s = sentence.lower().strip()
+    # simple check for greeting words
+    for word in greeting_inputs:
+        if re.search(r"\b" + re.escape(word) + r"\b", s):
+            return np.random.choice(greeting_responses)
+    return None
+
+
+# --------------------------
+# Main response function
+# --------------------------
+def get_response(user_input, top_k=1, similarity_threshold=0.25):
+    """
+    Returns a response string.
+    top_k: returns best matching answer(s) from KB concatenated.
+    similarity_threshold: minimum cosine similarity to accept; otherwise fallback.
+    """
+    # check small talk first
+    greeting = check_greeting(user_input)
+    if greeting:
+        return greeting
+
+    proc = preprocess(user_input)
+    if proc.strip() == "":
+        return "Sorry, I didn't get that. Please type something else."
+
+    # Transform using existing vectorizer. If new words appear, vectorizer will ignore them.
+    try:
+        user_vec = vectorizer.transform([proc])
+    except Exception as e:
+        # If vectorizer isn't fitted (empty KB), fallback to simple reply
+        return "I don't have enough information yet. Add Q/A pairs to my knowledge base."
+
+    # compute similarities
+    sims = cosine_similarity(user_vec, question_matrix)[0]  # shape (n_questions,)
+    if len(sims) == 0:
+        return "My knowledge base is empty. Add some Q/A pairs to it."
+
+    # get top matches
+    top_idx = np.argsort(sims)[::-1][:top_k]
+    top_scores = sims[top_idx]
+
+    # Accept match if score above threshold
+    if top_scores[0] < similarity_threshold:
+        # fallback response - you can enhance this to call external model or give suggestions
+        return "I couldn't find a good match. Try rephrasing, or add the question to my knowledge base."
+    else:
+        # return concatenated top answers (usually top_k=1)
+        response = " ".join(answers[i] for i in top_idx)
+        return response
+
+
+# --------------------------
+# Helper: add new Q/A to KB at runtime
+# --------------------------
+def add_qa(question, answer):
+    """Adds a Q/A to the knowledge base and updates internal vectors."""
+    global kb, questions, answers, preprocessed_questions, question_matrix, vectorizer
+    kb.append((question, answer))
+    questions = [q for q, a in kb]
+    answers = [a for q, a in kb]
+    preprocessed_questions = [preprocess(q) for q in questions]
+    # re-fit vectorizer (cheap for small KB)
+    vectorizer = TfidfVectorizer()
+    question_matrix = vectorizer.fit_transform(preprocessed_questions)
+
+
+# --------------------------
+# Run interactive loop
+# --------------------------
+def run_chatbot():
+    print("ChatBot ready — type 'exit' or 'quit' to stop. Type 'add' to add new Q/A to KB.")
+    while True:
+        try:
+            user = input("You: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\nExiting. Bye!")
+            break
+
+        if user.lower() in ("exit", "quit"):
+            print("Bot: Bye! 👋")
+            break
+
+        if user.lower() == "add":
+            q = input("New question (user might ask): ").strip()
+            a = input("Answer (bot should return): ").strip()
+            add_qa(q, a)
+            print("Bot: Added to knowledge base.")
+            continue
+
+        if user.lower() == "show kb":
+            print("Knowledge base Q → A:")
+            for i, (q, a) in enumerate(kb, 1):
+                print(f"{i}. {q}  →  {a}")
+            continue
+
+        response = get_response(user)
+        print("Bot:", response)
+
+
+# If running as script, start chatbot
+if __name__ == "__main__":
+    run_chatbot()
